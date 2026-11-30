@@ -2,7 +2,9 @@ import csv
 from pathlib import Path
 
 import pandas as pd
+from typer.testing import CliRunner
 
+from commercial_analog_search.cli import app
 from commercial_analog_search.config import SearchConfig
 from commercial_analog_search.export import export_results
 from commercial_analog_search.input import read_queries
@@ -88,3 +90,25 @@ def test_provider_search_uses_one_global_fallback_threshold(monkeypatch):
     matches, _ = service.search([QueryMolecule("q1", "CCO")], ["provider-a", "provider-b"])
     assert len(matches) == 1
     assert attempted == [("provider-a", 0.8), ("provider-b", 0.8)]
+
+
+def test_cli_returns_nonzero_when_all_queries_fail(tmp_path: Path, monkeypatch):
+    source = tmp_path / "queries.csv"
+    source.write_text("molecule_id,SMILES\nq1,CCO\n")
+
+    def failed_search_file(self, input_path, providers, output):
+        return {
+            "matches": 0,
+            "unique_candidates": 0,
+            "queries": 1,
+            "successful_queries": 0,
+            "failed_queries": 1,
+            "errors": 1,
+        }
+
+    monkeypatch.setattr(
+        "commercial_analog_search.cli.CommercialAnalogSearch.search_file", failed_search_file
+    )
+    result = CliRunner().invoke(app, ["search", "--input", str(source)])
+    assert result.exit_code == 2
+    assert '"successful_queries": 0' in result.stdout

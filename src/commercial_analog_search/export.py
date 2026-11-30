@@ -49,8 +49,12 @@ def _query_rank(query: QueryMolecule) -> Any:
 
 
 def export_results(
-    queries: list[QueryMolecule], matches: list[SearchMatch], output: Path
+    queries: list[QueryMolecule],
+    matches: list[SearchMatch],
+    output: Path,
+    failed_query_ids: set[str] | None = None,
 ) -> dict[str, int]:
+    failed_query_ids = failed_query_ids or set()
     output.mkdir(parents=True, exist_ok=True)
     grouped: dict[str, list[SearchMatch]] = {query.molecule_id: [] for query in queries}
     unique: dict[str, str] = {}
@@ -83,7 +87,13 @@ def export_results(
                     "catalog_version": "" if match is None else match.catalog_version,
                     "availability_status": "" if match is None else match.availability_status,
                     "product_url": "" if match is None else match.product_url,
-                    "search_status": "no_analogue_found" if match is None else "matched",
+                    "search_status": (
+                        "infrastructure_error"
+                        if match is None and query.molecule_id in failed_query_ids
+                        else "no_analogue_found"
+                        if match is None
+                        else "matched"
+                    ),
                 }
                 row.update(
                     {

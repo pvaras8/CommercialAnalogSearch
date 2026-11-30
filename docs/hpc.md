@@ -24,6 +24,10 @@ The dependency matrix is:
 Activate the existing Mamba environment from the cloned repository:
 
 ```bash
+cd /LUSTRE/users/pvaras/CommercialAnalogSearch
+git status --short
+git pull --ff-only
+
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate commercial_search
 python -m pip install --upgrade pip
@@ -31,6 +35,8 @@ python -m pip install -e '.[dev]'
 pytest
 commercial-search --help
 ```
+
+If `git status` reports local source changes, preserve or commit them before pulling; do not discard index or result files. They are ignored by Git.
 
 All operational paths are relative by default and configurable with `--input`, `--index-root`, and `--output`. No path in the package depends on macOS or a user home directory.
 
@@ -87,6 +93,8 @@ The completed Morgan index contains 4,824,873 molecules from catalogue 202610 an
 
 SQLite locking on LUSTRE/NFS is not disabled. Instead, `--scratch-root` builds and validates all three index files on local XFS before copying them with Python's standard library (no `rsync`). `--local-cache` validates and copies a persistent index to local storage for searching, or reuses it when catalogue version, row count, timestamp and fingerprint metadata match.
 
+HDF5 and SQLite are never opened on persistent storage when scratch/cache mode is active. A persistent `integrity.json` contains sizes, SHA-256 digests and index identity. Copies are streamed to hidden files, verified, activated with metadata and manifest last, and coordinated by an atomic lock directory. Available local space is checked before copying. An existing local cache is hashed once when a process accepts it; preparation is then memoized and hashes are not recalculated per molecule.
+
 Use a job-specific or user-specific local directory with adequate space:
 
 ```bash
@@ -96,6 +104,31 @@ mkdir -p "$COMMERCIAL_SEARCH_SCRATCH" "$COMMERCIAL_SEARCH_LOCAL_CACHE"
 ```
 
 ## Exact production commands
+
+### 0. Recover the two existing indexes (run once)
+
+The RDKit command reuses the already validated local build. No fingerprints are rebuilt. The Morgan command copies its persistent files once to XFS, validates them there and creates its manifest:
+
+```bash
+commercial-search recover-index \
+  --provider enamine \
+  --fingerprint rdkit \
+  --min-path 1 \
+  --max-path 7 \
+  --bits 2048 \
+  --index-root indices/production \
+  --local-cache "$COMMERCIAL_SEARCH_LOCAL_CACHE"
+
+commercial-search recover-index \
+  --provider enamine \
+  --fingerprint morgan \
+  --radius 2 \
+  --bits 2048 \
+  --index-root indices/production \
+  --local-cache "$COMMERCIAL_SEARCH_LOCAL_CACHE"
+```
+
+Recovery reads persistent HDF5/SQLite only as ordinary byte streams for SHA-256. Their libraries open only the local copies. If a manifest already exists, recovery validates/reuses the local cache.
 
 ### 1. Reuse the existing Morgan index
 

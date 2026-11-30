@@ -7,6 +7,7 @@ from pathlib import Path
 from .chemistry import tanimoto
 from .config import FingerprintConfig, SearchConfig
 from .export import export_log, export_query_summary, export_results
+from .index import IndexInfrastructureError
 from .input import read_queries
 from .models import SearchMatch
 from .service import CommercialAnalogSearch
@@ -34,6 +35,9 @@ def compare_fingerprints(
         fp_config = replace(config, fingerprint=fingerprint)
         service = CommercialAnalogSearch(index_root, fp_config, local_cache_root)
         matches, logs = service.search(queries, providers)
+        if queries and logs and all(row["status"] == "error" for row in logs):
+            errors = "; ".join(sorted({str(row["error"]) for row in logs if row["error"]}))
+            raise IndexInfrastructureError(f"All {name} searches failed: {errors}")
         results[name] = matches
         destination = output / name
         export_results(queries, matches, destination)

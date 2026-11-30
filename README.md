@@ -24,6 +24,18 @@ commercial-search index --provider enamine --input data/raw/enamine/ --limit 100
 
 The original Morgan index remains at `indices/<provider>/` for backward compatibility. Additional representations use `indices/<provider>/indexes/<fingerprint-parameters>/`. Each contains compressed FPSim2 fingerprints, a SQLite identifier/SMILES/property sidecar, and JSON metadata. The builder records and validates every fingerprint parameter.
 
+On locking-incompatible LUSTRE/NFS, use `--scratch-root` for builds and `--local-cache` for searches. Persistent files are treated as closed binary objects: publication and recovery use SHA-256 manifests, while HDF5 and SQLite are opened only after the index is on local storage. Existing manifestless indexes can be registered without rebuilding:
+
+```bash
+commercial-search recover-index \
+  --provider enamine \
+  --fingerprint morgan \
+  --index-root indices/production \
+  --local-cache /tmp/$USER/commercial-search-cache
+```
+
+SHA-256 is calculated during publication/recovery and once when accepting an existing local cache, never for every query. Cache preparation is memoized once per provider/fingerprint/process.
+
 ## Fingerprints and search modes
 
 - `morgan`: ECFP4-compatible Morgan fingerprint, radius 2 and 2048 bits by default.

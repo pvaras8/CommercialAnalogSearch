@@ -9,7 +9,7 @@ import typer
 
 from .compare import compare_fingerprints
 from .config import FingerprintConfig, SearchConfig
-from .index import build_index
+from .index import IndexInfrastructureError, build_index, recover_index
 from .service import CommercialAnalogSearch
 
 app = typer.Typer(
@@ -52,11 +52,12 @@ def index(
     fp = FingerprintConfig(  # type: ignore[arg-type]
         kind=fingerprint, radius=radius, n_bits=bits, min_path=min_path, max_path=max_path
     )
-    typer.echo(
-        json.dumps(
-            build_index(provider, input, index_root, fp, limit, force, scratch_root), indent=2
-        )
-    )
+    try:
+        metadata = build_index(provider, input, index_root, fp, limit, force, scratch_root)
+    except (IndexInfrastructureError, ValueError) as exc:
+        typer.echo(f"Index operation failed: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(metadata, indent=2))
 
 
 @app.command()
@@ -120,6 +121,39 @@ def search(
         input, [p.strip() for p in providers.split(",")], output
     )
     typer.echo(json.dumps(stats, indent=2))
+    if stats["queries"] and stats["successful_queries"] == 0:
+        raise typer.Exit(code=2)
+
+
+@app.command("recover-index")
+def recover_index_command(
+    provider: Annotated[str, typer.Option()] = "enamine",
+    index_root: Annotated[Path, typer.Option()] = Path("indices/production"),
+    local_cache: Annotated[
+        Path,
+        typer.Option(
+            envvar="COMMERCIAL_SEARCH_LOCAL_CACHE",
+            help="Validated XFS copy or destination for index recovery.",
+        ),
+    ] = Path("/tmp/commercial-search-cache"),
+    fingerprint: Annotated[str, typer.Option()] = "morgan",
+    radius: Annotated[int, typer.Option()] = 2,
+    min_path: Annotated[int, typer.Option()] = 1,
+    max_path: Annotated[int, typer.Option()] = 7,
+    bits: Annotated[int, typer.Option()] = 2048,
+    verbose: Annotated[bool, typer.Option()] = False,
+) -> None:
+    """Recover/validate an existing index and create its SHA-256 manifest."""
+    setup_logging(verbose)
+    fp = FingerprintConfig(  # type: ignore[arg-type]
+        kind=fingerprint, radius=radius, n_bits=bits, min_path=min_path, max_path=max_path
+    )
+    try:
+        manifest = recover_index(index_root, local_cache, provider, fp)
+    except IndexInfrastructureError as exc:
+        typer.echo(f"Index recovery failed: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(json.dumps(manifest, indent=2))
 
 
 @app.command()
@@ -150,14 +184,18 @@ def compare(
         disk_chunk_size=chunk_size,
         top_k=top_k,
     )
-    stats = compare_fingerprints(
-        input,
-        [provider.strip() for provider in providers.split(",")],
-        index_root,
-        output,
-        config,
-        local_cache,
-    )
+    try:
+        stats = compare_fingerprints(
+            input,
+            [provider.strip() for provider in providers.split(",")],
+            index_root,
+            output,
+            config,
+            local_cache,
+        )
+    except IndexInfrastructureError as exc:
+        typer.echo(f"Comparison failed: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     typer.echo(json.dumps(stats, indent=2))
 
 

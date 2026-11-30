@@ -1,14 +1,24 @@
 import csv
+import json
+import shutil
 from pathlib import Path
 
 import pytest
 from rdkit import Chem
 
+from commercial_analog_search import index as index_module
 from commercial_analog_search.chemistry import tanimoto
 from commercial_analog_search.compare import compare_fingerprints
 from commercial_analog_search.config import FingerprintConfig, SearchConfig
 from commercial_analog_search.export import export_results
-from commercial_analog_search.index import build_index, index_paths, stage_index_for_search
+from commercial_analog_search.index import (
+    IndexInfrastructureError,
+    build_index,
+    index_paths,
+    manifest_path,
+    recover_index,
+    stage_index_for_search,
+)
 from commercial_analog_search.models import QueryMolecule, SearchMatch
 from commercial_analog_search.search import search_provider
 
@@ -106,6 +116,79 @@ def test_scratch_build_and_local_search_cache_are_reused(tmp_path: Path):
     mtimes = [path.stat().st_mtime_ns for path in local]
     assert stage_index_for_search(persistent, cache, "enamine", fp) == local
     assert [path.stat().st_mtime_ns for path in local] == mtimes
+
+
+def test_persistent_storage_is_never_fully_opened_with_scratch_or_cache(
+    tmp_path: Path, monkeypatch
+):
+    source = tmp_path / "Enamine_screening_collection_202610.sdf"
+    make_catalog(source)
+    persistent = tmp_path / "lustre"
+    scratch = tmp_path / "xfs-build"
+    cache = tmp_path / "xfs-cache"
+    fp = FingerprintConfig()
+    original_validate = index_module.validate_index
+
+    def local_only_validate(paths, fingerprint=None):
+        assert persistent not in paths[0].parents
+        return original_validate(paths, fingerprint)
+
+    monkeypatch.setattr(index_module, "validate_index", local_only_validate)
+    build_index("enamine", source, persistent, fp, scratch_root=scratch)
+    assert manifest_path(index_paths(persistent, "enamine", fp)).exists()
+    stage_index_for_search(persistent, cache, "enamine", fp)
+
+
+def test_recovers_manifestless_index_from_existing_local_copy(tmp_path: Path, monkeypatch):
+    _source, persistent, fp, _ = build_pair(tmp_path)
+    persistent_paths = index_paths(persistent, "enamine", fp)
+    manifest_path(persistent_paths).unlink()
+    local_root = tmp_path / "trusted-local"
+    local_paths = index_paths(local_root, "enamine", fp)
+    local_paths[0].parent.mkdir(parents=True)
+    for source_path, local_path in zip(persistent_paths, local_paths, strict=True):
+        shutil.copy2(source_path, local_path)
+    original_validate = index_module.validate_index
+
+    def local_only_validate(paths, fingerprint=None):
+        assert persistent not in paths[0].parents
+        return original_validate(paths, fingerprint)
+
+    monkeypatch.setattr(index_module, "validate_index", local_only_validate)
+    manifest = recover_index(persistent, local_root, "enamine", fp)
+    assert manifest_path(persistent_paths).exists()
+    assert manifest["files"]["fingerprints.h5"]["sha256"]
+    assert json.loads(manifest_path(persistent_paths).read_text()) == manifest
+
+
+def test_manifest_detects_persistent_corruption_before_copy(tmp_path: Path):
+    _, persistent, fp, _ = build_pair(tmp_path)
+    persistent_paths = index_paths(persistent, "enamine", fp)
+    with persistent_paths[0].open("ab") as handle:
+        handle.write(b"corruption")
+    with pytest.raises(IndexInfrastructureError, match="Size mismatch"):
+        stage_index_for_search(persistent, tmp_path / "cache", "enamine", fp)
+
+
+def test_search_stages_once_for_multiple_queries(tmp_path: Path, monkeypatch):
+    _, persistent, fp, _ = build_pair(tmp_path)
+    cache = tmp_path / "cache"
+    calls = 0
+    original_stage = index_module.stage_index_for_search
+
+    def counted_stage(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_stage(*args, **kwargs)
+
+    monkeypatch.setattr("commercial_analog_search.search.stage_index_for_search", counted_stage)
+    from commercial_analog_search import search as search_module
+
+    search_module._staged_index.cache_clear()
+    config = SearchConfig(mode="topk", top_k=2, fingerprint=fp)
+    search_provider(QueryMolecule("q1", "CCO"), "enamine", persistent, config, cache)
+    search_provider(QueryMolecule("q2", "CCCO"), "enamine", persistent, config, cache)
+    assert calls == 1
 
 
 def test_fingerprint_comparison_rescores_union(tmp_path: Path):

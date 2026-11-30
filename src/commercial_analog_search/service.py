@@ -113,11 +113,19 @@ class CommercialAnalogSearch:
                 }
             )
         destination = Path(output)
-        stats = export_results(queries, matches, destination)
+        failed_query_ids = {
+            query.molecule_id
+            for query in queries
+            if (related := [row for row in logs if row["molecule_id"] == query.molecule_id])
+            and all(row["status"] == "error" for row in related)
+        }
+        stats = export_results(queries, matches, destination, failed_query_ids)
         export_log(logs, destination)
         export_query_summary(queries, matches, logs, self.config, destination)
         return {
             **stats,
             "queries": len(queries),
+            "successful_queries": len(queries) - len(failed_query_ids),
+            "failed_queries": len(failed_query_ids),
             "errors": sum(row["status"] != "ok" for row in logs),
         }
