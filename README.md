@@ -93,7 +93,7 @@ Index construction is streaming but FPSim2 fingerprint generation and final HDF5
 
 `commercial_matches.csv` also contains one `no_analogue_found` row for every unmatched query. Hits are ordered by similarity and include `similarity_rank`, `max_similarity`, `is_best_match`, product URL, catalogue version, and all extra input columns under the `query_property__` prefix. Thus arbitrary prediction CSVs do not require preprocessing.
 
-`commercial-search compare` searches Morgan and RDKit Path independently, forms the union of retrieved commercial candidates, recalculates both Tanimoto values over that union and writes `fingerprint_comparison.csv`. Scores remain separate and are never combined into a synthetic pharmacological score.
+`commercial-search compare` searches Morgan and RDKit Path independently, forms the union of retrieved commercial candidates, recalculates both Tanimoto values over that union and writes `fingerprint_comparison.csv`. Scores remain separate and are never combined into a synthetic pharmacological score. Each comparison row now includes `candidate_id` and `canonical_smiles`. The ID comes from the same canonical-structure mapping used to write the top-level `pipeline_input.csv`, so `final_results.molecule_id == fingerprint_comparison.candidate_id` is a direct provenance join with no SMILES recanonicalization. Multiple query molecules, providers, and catalogue IDs may retain separate comparison rows for one candidate ID, while `pipeline_input.csv` retains one row per canonical commercial structure. Empty searches produce both files with valid headers.
 
 ## Python API
 

@@ -21,6 +21,7 @@ from commercial_analog_search.index import (
 )
 from commercial_analog_search.models import QueryMolecule, SearchMatch
 from commercial_analog_search.search import search_provider
+from commercial_analog_search.service import CommercialAnalogSearch
 
 CATALOG = [
     ("ENA-1", "CCO"),
@@ -208,8 +209,88 @@ def test_fingerprint_comparison_rescores_union(tmp_path: Path):
         rows = list(csv.DictReader(handle))
     assert rows
     assert all(row["morgan_tanimoto"] and row["rdkit_path_tanimoto"] for row in rows)
+    with (output / "pipeline_input.csv").open() as handle:
+        pipeline = list(csv.DictReader(handle))
+    pipeline_ids = {row["molecule_id"] for row in pipeline}
+    assert {row["candidate_id"] for row in rows} <= pipeline_ids
+    assert all(row["canonical_smiles"] for row in rows)
+    assert all(row["query_molecule_id"] == "q1" for row in rows)
     assert (output / "morgan" / "query_summary.csv").exists()
     assert (output / "rdkit" / "query_summary.csv").exists()
+
+
+def test_comparison_preserves_many_to_one_provenance(tmp_path: Path):
+    _, root, _, _ = build_pair(tmp_path)
+    input_path = tmp_path / "queries.csv"
+    input_path.write_text("molecule_id,SMILES\nq1,CCO\nq2,CCO\n")
+    output = tmp_path / "comparison"
+    compare_fingerprints(
+        input_path, ["enamine"], root, output,
+        SearchConfig(mode="topk", top_k=2),
+    )
+    with (output / "fingerprint_comparison.csv").open() as handle:
+        comparison = list(csv.DictReader(handle))
+    with (output / "pipeline_input.csv").open() as handle:
+        pipeline = list(csv.DictReader(handle))
+    by_candidate: dict[str, set[str]] = {}
+    for row in comparison:
+        by_candidate.setdefault(row["candidate_id"], set()).add(row["query_molecule_id"])
+    assert any(query_ids == {"q1", "q2"} for query_ids in by_candidate.values())
+    assert len({row["SMILES"] for row in pipeline}) == len(pipeline)
+    assert {row["molecule_id"] for row in pipeline} == set(by_candidate)
+
+
+def test_comparison_empty_outputs_have_valid_headers(tmp_path: Path, monkeypatch):
+    input_path = tmp_path / "queries.csv"
+    input_path.write_text("molecule_id,SMILES\nq1,CCO\n")
+
+    def no_matches(self, queries, providers):
+        return [], []
+
+    monkeypatch.setattr(CommercialAnalogSearch, "search", no_matches)
+    output = tmp_path / "comparison"
+    compare_fingerprints(
+        input_path, ["enamine"], tmp_path / "indices", output,
+        SearchConfig(mode="topk", top_k=2),
+    )
+    with (output / "fingerprint_comparison.csv").open() as handle:
+        reader = csv.DictReader(handle)
+        assert "candidate_id" in (reader.fieldnames or [])
+        assert list(reader) == []
+    with (output / "pipeline_input.csv").open() as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == ["SMILES", "molecule_id"]
+        assert list(reader) == []
+
+
+def test_comparison_preserves_multiple_catalog_entries_for_one_structure(
+    tmp_path: Path, monkeypatch,
+):
+    input_path = tmp_path / "queries.csv"
+    input_path.write_text("molecule_id,SMILES\nq1,CCO\n")
+
+    def duplicate_catalogs(self, queries, providers):
+        return [
+            SearchMatch("q1", "CCO", "CCO", "CCO", "provider-a", "A-1", 1.0, 0.5, "v1"),
+            SearchMatch("q1", "CCO", "CCO", "CCO", "provider-b", "B-1", 1.0, 0.5, "v1"),
+        ], []
+
+    monkeypatch.setattr(CommercialAnalogSearch, "search", duplicate_catalogs)
+    output = tmp_path / "comparison"
+    compare_fingerprints(
+        input_path, ["provider-a", "provider-b"], tmp_path / "indices", output,
+        SearchConfig(mode="topk", top_k=2),
+    )
+    with (output / "fingerprint_comparison.csv").open() as handle:
+        comparison = list(csv.DictReader(handle))
+    with (output / "pipeline_input.csv").open() as handle:
+        pipeline = list(csv.DictReader(handle))
+    assert {(row["provider"], row["catalog_id"]) for row in comparison} == {
+        ("provider-a", "A-1"), ("provider-b", "B-1"),
+    }
+    assert len({row["candidate_id"] for row in comparison}) == 1
+    assert len(pipeline) == 1
+    assert comparison[0]["candidate_id"] == pipeline[0]["molecule_id"]
 
 
 def test_pipeline_deduplicates_same_structure_without_losing_mapping(tmp_path: Path):

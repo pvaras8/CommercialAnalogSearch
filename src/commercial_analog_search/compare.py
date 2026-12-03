@@ -50,15 +50,23 @@ def compare_fingerprints(
         for match in matches:
             union.setdefault((match.original_id, match.provider, match.commercial_id), match)
 
+    # Assign IDs once from the existing canonical-structure deduplication and
+    # reuse this exact mapping in both provenance and pipeline exports.
+    unique: dict[str, str] = {}
+    for match in union.values():
+        unique.setdefault(match.canonical_smiles, f"CAS-{len(unique) + 1:07d}")
+
     scored: dict[str, list[dict]] = {query.molecule_id: [] for query in queries}
     for (query_id, provider, catalog_id), match in union.items():
         query = query_by_id[query_id]
         scored[query_id].append(
             {
+                "candidate_id": unique[match.canonical_smiles],
                 "query_molecule_id": query_id,
                 "query_smiles": query.smiles,
                 "catalog_id": catalog_id,
                 "analogue_smiles": match.analog_smiles,
+                "canonical_smiles": match.canonical_smiles,
                 "provider": provider,
                 "product_url": match.product_url,
                 "morgan_tanimoto": tanimoto(
@@ -71,10 +79,12 @@ def compare_fingerprints(
         )
 
     fields = [
+        "candidate_id",
         "query_molecule_id",
         "query_smiles",
         "catalog_id",
         "analogue_smiles",
+        "canonical_smiles",
         "morgan_tanimoto",
         "rdkit_path_tanimoto",
         "morgan_rank",
@@ -106,9 +116,6 @@ def compare_fingerprints(
                 )
                 writer.writerow(row)
 
-    unique: dict[str, str] = {}
-    for match in union.values():
-        unique.setdefault(match.canonical_smiles, f"CAS-{len(unique) + 1:07d}")
     with (output / "pipeline_input.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=["SMILES", "molecule_id"])
         writer.writeheader()
